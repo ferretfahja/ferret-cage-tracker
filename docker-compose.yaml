@@ -1,0 +1,15 @@
+services:
+  ferret-clean:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin}
+      - VOLUNTEER_PIN=${VOLUNTEER_PIN:-1234}
+    volumes:
+      - ferret-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  ferret-data:
+
