@@ -1,15 +1,21 @@
 use axum::{
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, State},
+    http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
+use tower_http::services::ServeDir;
+use tower_http::trace::TraceLayer;
+use futures_util::{SinkExt, StreamExt};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::SqlitePool;
 
 #[derive(Clone)]
 struct AppState {
@@ -24,8 +30,12 @@ struct Cage {
     id: i64,
     location: String,
     cage_no: String,
-    status: String, // "active" | "empty"
+    status: String,
     cycle_days: i64,
+    last_clean: Option<String>,
+    last_bedding: Option<String>,
+    last_water: Option<String>,
+    last_food: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -63,11 +73,22 @@ struct CleanReq {
 
 #[tokio::main]
 async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,tower_http=info".into()),
+        )
+        .init();
+
     dotenvy::dotenv().ok();
 
+    let db_path = std::env::var("DATABASE_PATH").unwrap_or_else(|_| "/app/data/ferret.db".into());
+    let options = SqliteConnectOptions::from_str(&format!("sqlite://{db_path}"))
+        .expect("parse sqlite options")
+        .create_if_missing(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
-        .connect("sqlite:ferret.db")
+        .connect_with(options)
         .await
         .expect("db connect");
 
@@ -104,32 +125,43 @@ async fn main() {
 
     let app = Router::new()
         .route("/api/cages", get(list_cages).post(create_cage))
-        .route("/api/cages/{id}", axum::routing::delete(delete_cage))
-        .route("/api/cages/{id}/clean", post(log_clean))
+        .route("/api/cages/:id", axum::routing::put(update_cage).delete(delete_cage))
+        .route("/api/cages/:id/clean", post(log_clean))
         .route("/api/admin/login", post(admin_login))
         .route("/api/pin/check", post(pin_check))
         .route("/ws", get(ws_handler))
         .layer(CorsLayer::permissive())
-        .with_state(Arc::new(state));
+        .layer(TraceLayer::new_for_http())
+        .with_state(Arc::new(state))
+        .fallback_service(ServeDir::new("static"));
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
     println!("listening on {}", listener.local_addr().unwrap());
     axum::serve(listener, app).await.unwrap();
 }
 
-async fn list_cages(State(state): State<Arc<AppState>>) -> Json<Vec<Cage>> {
-    let cages = sqlx::query_as::<_, Cage>("SELECT * FROM cages ORDER BY location, cage_no")
-        .fetch_all(&state.pool)
-        .await
-        .unwrap();
-    Json(cages)
+async fn list_cages(State(state): State<Arc<AppState>>) -> Result<Json<Vec<Cage>>, StatusCode> {
+    match sqlx::query_as::<_, Cage>(
+        "SELECT c.id, c.location, c.cage_no, c.status, c.cycle_days,
+                (SELECT MAX(done_at) FROM cleans WHERE cage_id = c.id) AS last_clean,
+                (SELECT MAX(done_at) FROM cleans WHERE cage_id = c.id AND task_type = 'bedding') AS last_bedding,
+                (SELECT MAX(done_at) FROM cleans WHERE cage_id = c.id AND task_type = 'water') AS last_water,
+                (SELECT MAX(done_at) FROM cleans WHERE cage_id = c.id AND task_type = 'food') AS last_food
+         FROM cages c ORDER BY c.cage_no, c.location",
+    )
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(cages) => Ok(Json(cages)),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 async fn create_cage(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CageReq>,
-) -> impl IntoResponse {
-    sqlx::query(
+) -> Result<StatusCode, StatusCode> {
+    match sqlx::query(
         "INSERT INTO cages (location, cage_no, status, cycle_days) VALUES (?, ?, ?, ?)",
     )
     .bind(&req.location)
@@ -138,61 +170,97 @@ async fn create_cage(
     .bind(req.cycle_days.unwrap_or(14))
     .execute(&state.pool)
     .await
-    .unwrap();
-    broadcast(&state, "cages_changed");
-    axum::http::StatusCode::CREATED
+    {
+        Ok(_) => {
+            broadcast(&state, "cages_changed");
+            Ok(StatusCode::CREATED)
+        }
+        Err(_) => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn update_cage(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Json(req): Json<CageReq>,
+) -> Result<StatusCode, StatusCode> {
+    match sqlx::query("UPDATE cages SET location = ?, cage_no = ?, status = ?, cycle_days = ? WHERE id = ?")
+        .bind(&req.location)
+        .bind(&req.cage_no)
+        .bind(req.status.unwrap_or("active".into()))
+        .bind(req.cycle_days.unwrap_or(14))
+        .bind(id)
+        .execute(&state.pool)
+        .await
+    {
+        Ok(result) if result.rows_affected() > 0 => {
+            broadcast(&state, "cages_changed");
+            Ok(StatusCode::OK)
+        }
+        Ok(_) => Err(StatusCode::NOT_FOUND),
+        Err(_) => Err(StatusCode::BAD_REQUEST),
+    }
 }
 
 async fn delete_cage(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<i64>,
-) -> impl IntoResponse {
-    sqlx::query("DELETE FROM cages WHERE id = ?")
+) -> Result<StatusCode, StatusCode> {
+    match sqlx::query("DELETE FROM cages WHERE id = ?")
         .bind(id)
         .execute(&state.pool)
         .await
-        .unwrap();
-    broadcast(&state, "cages_changed");
-    axum::http::StatusCode::OK
+    {
+        Ok(result) if result.rows_affected() > 0 => {
+            broadcast(&state, "cages_changed");
+            Ok(StatusCode::OK)
+        }
+        Ok(_) => Err(StatusCode::NOT_FOUND),
+        Err(_) => Err(StatusCode::BAD_REQUEST),
+    }
 }
 
 async fn log_clean(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(cage_id): axum::extract::Path<i64>,
     Json(req): Json<CleanReq>,
-) -> impl IntoResponse {
+) -> Result<StatusCode, StatusCode> {
     let now = Utc::now().to_rfc3339();
-    sqlx::query("INSERT INTO cleans (cage_id, task_type, done_at, done_by) VALUES (?, ?, ?, ?)")
+    match sqlx::query("INSERT INTO cleans (cage_id, task_type, done_at, done_by) VALUES (?, ?, ?, ?)")
         .bind(cage_id)
         .bind(&req.task_type)
         .bind(&now)
         .bind(&req.done_by)
         .execute(&state.pool)
         .await
-        .unwrap();
-    broadcast(&state, &format!("cleaned:{cage_id}:{now}"));
-    axum::http::StatusCode::OK
+    {
+        Ok(_) => {
+            broadcast(&state, &format!("cleaned:{cage_id}:{now}"));
+            Ok(StatusCode::OK)
+        }
+        Err(_) => Err(StatusCode::BAD_REQUEST),
+    }
 }
 
 async fn admin_login(
     State(state): State<Arc<AppState>>,
     Json(req): Json<LoginReq>,
-) -> Result<Json<bool>, axum::http::StatusCode> {
+) -> Result<Json<bool>, StatusCode> {
     if req.password == state.admin_password {
         Ok(Json(true))
     } else {
-        Err(axum::http::StatusCode::UNAUTHORIZED)
+        Err(StatusCode::UNAUTHORIZED)
     }
 }
 
 async fn pin_check(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PinReq>,
-) -> Result<Json<bool>, axum::http::StatusCode> {
+) -> Result<Json<bool>, StatusCode> {
     if req.pin == state.volunteer_pin {
         Ok(Json(true))
     } else {
-        Err(axum::http::StatusCode::UNAUTHORIZED)
+        Err(StatusCode::UNAUTHORIZED)
     }
 }
 

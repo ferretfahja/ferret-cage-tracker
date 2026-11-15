@@ -1,26 +1,51 @@
-import type { Cage } from './types';
+import type { Cage } from "$lib/types";
 
-const BASE = '/api';
+const BASE = "/api";
 
-async function req(path: string, opts?: RequestInit) {
+export interface CageInput {
+  location: string;
+  cage_no: string;
+  status?: string;
+  cycle_days?: number;
+}
+
+async function request<T = unknown>(path: string, init?: RequestInit): Promise<T | null> {
   const res = await fetch(BASE + path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts,
+    headers: { "Content-Type": "application/json" },
+    ...init,
   });
   if (!res.ok) throw new Error(await res.text());
-  return res.status === 204 ? null : res.json();
+  if (res.status === 204) return null;
+  const text = await res.text();
+  return text ? (JSON.parse(text) as T) : null;
 }
 
 export const api = {
-  listCages: () => req('/cages') as Promise<Cage[]>,
-  createCage: (c: { location: string; cage_no: string }) =>
-    req('/cages', { method: 'POST', body: JSON.stringify(c) }),
-  deleteCage: (id: number) => req(`/cages/${id}`, { method: 'DELETE' }),
-  logClean: (id: number, task_type: string, done_by: string) =>
-    req(`/cages/${id}/clean`, { method: 'POST', body: JSON.stringify({ task_type, done_by }) }),
-  adminLogin: (password: string) =>
-    req('/admin/login', { method: 'POST', body: JSON.stringify({ password }) }),
-  pinCheck: (pin: string) =>
-    req('/pin/check', { method: 'POST', body: JSON.stringify({ pin }) }),
-};
+  listCages: () => request<Cage[]>("/cages"),
 
+  createCage: (cage: CageInput) =>
+    request("/cages", { method: "POST", body: JSON.stringify(cage) }),
+
+  updateCage: (id: number, cage: CageInput) =>
+    request(`/cages/${id}`, { method: "PUT", body: JSON.stringify(cage) }),
+
+  deleteCage: (id: number) => request(`/cages/${id}`, { method: "DELETE" }),
+
+  logClean: (id: number, taskType: string, doneBy: string) =>
+    request(`/cages/${id}/clean`, {
+      method: "POST",
+      body: JSON.stringify({ task_type: taskType, done_by: doneBy }),
+    }),
+
+  adminLogin: (password: string) =>
+    request<boolean>("/admin/login", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+
+  pinCheck: (pin: string) =>
+    request<boolean>("/pin/check", {
+      method: "POST",
+      body: JSON.stringify({ pin }),
+    }),
+};

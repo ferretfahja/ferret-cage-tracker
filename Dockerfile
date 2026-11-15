@@ -1,24 +1,25 @@
 # Stage 1: build frontend
 FROM node:22-alpine AS frontend
 WORKDIR /app/frontend
+RUN corepack enable
 COPY frontend/package.json ./
-RUN npm install
+RUN pnpm install
 COPY frontend/ ./
-RUN npm run build
+RUN pnpm build
 
 # Stage 2: build backend
-FROM rust:1.82 AS backend
+FROM rust:1.88 AS backend
 WORKDIR /app
-COPY Cargo.toml ./
+COPY Cargo.toml ./backend/Cargo.toml
 COPY backend/ ./backend/
-RUN cargo build --release
+RUN cargo build --release --manifest-path backend/Cargo.toml
 
 # Stage 3: runtime
-FROM alpine:3.20
-RUN apk add --no-cache libgcc
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y libsqlite3-0 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --from=backend /app/target/release/ferret-clean ./
+RUN mkdir -p /app/data
+COPY --from=backend /app/backend/target/release/ferret-clean ./
 COPY --from=frontend /app/frontend/build ./static
 EXPOSE 3000
 CMD ["./ferret-clean"]
-

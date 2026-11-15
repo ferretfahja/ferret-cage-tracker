@@ -21,3 +21,21 @@ target
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
+# build artifacts
+*.tar.gz
+*.tar
+
+# rust
+/backend/target/
+/target/
+
+# node
+node_modules/
+frontend/.svelte-kit/
+frontend/build/
+
+# local db + env
+*.db
+*.db-journal
+.env
+

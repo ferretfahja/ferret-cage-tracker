@@ -1,0 +1,3 @@
+cage-tracker.spaceferret.dev {
+    reverse_proxy ferret-cage-tracker:3000
+}

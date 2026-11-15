@@ -1,15 +1,35 @@
 services:
-  ferret-clean:
-    build: .
-    ports:
-      - "3000:3000"
+  ferret-cage-tracker:
+    image: ferret-cage-tracker:latest
+    restart: unless-stopped
     environment:
-      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin}
-      - VOLUNTEER_PIN=${VOLUNTEER_PIN:-1234}
+      ADMIN_PASSWORD: "change-me"
+      VOLUNTEER_PIN: "change-me"
+      DATABASE_PATH: /app/data/ferret.db
     volumes:
       - ferret-data:/app/data
+    networks:
+      - ferret-net
+
+  caddy:
+    image: caddy:2
     restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - ferret-net
+    depends_on:
+      - ferret-cage-tracker
 
 volumes:
   ferret-data:
+  caddy-data:
+  caddy-config:
 
+networks:
+  ferret-net:
