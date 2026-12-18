@@ -2,6 +2,7 @@
   "name": "ferret-clean-frontend",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.34.10",
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",

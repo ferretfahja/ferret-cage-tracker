@@ -1,0 +1,9 @@
+.git
+.env
+*.db
+*.tar
+*.tar.gz
+**/target
+**/node_modules
+frontend/.svelte-kit
+frontend/build

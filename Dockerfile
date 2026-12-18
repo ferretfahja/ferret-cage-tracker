@@ -2,17 +2,16 @@
 FROM node:22-alpine AS frontend
 WORKDIR /app/frontend
 RUN corepack enable
-COPY frontend/package.json ./
-RUN pnpm install
+COPY frontend/package.json frontend/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 RUN pnpm build
 
 # Stage 2: build backend
 FROM rust:1.88 AS backend
 WORKDIR /app
-COPY Cargo.toml ./backend/Cargo.toml
 COPY backend/ ./backend/
-RUN cargo build --release --manifest-path backend/Cargo.toml
+RUN cargo build --release --locked --manifest-path backend/Cargo.toml
 
 # Stage 3: runtime
 FROM debian:bookworm-slim
