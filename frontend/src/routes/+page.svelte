@@ -199,6 +199,18 @@
   });
 </script>
 
+<!-- Focusable so a tap shows the initials on phones, where there is no hover. -->
+{#snippet cleanDate(date: string | null, by: string | null)}
+  {#if date && by}
+    <button type="button" class="date" aria-label={`${fmtDate(date)}, cleaned by ${by}`}>
+      {fmtDate(date)}
+      <span class="tip" aria-hidden="true">by {by}</span>
+    </button>
+  {:else}
+    {fmtDate(date)}
+  {/if}
+{/snippet}
+
 <svelte:window onkeydown={(e) => e.key === "Escape" && closeDialogs()} />
 
 <div class="app">
@@ -252,13 +264,13 @@
           <td class="loc">{c.location}</td>
           <td class="cage-no">{c.cage_no}</td>
           <td class={c.status === "empty" ? "grey" : taskColor(c.last_bedding, c.cycle_days)}>
-            {fmtDate(c.last_bedding)}
+            {@render cleanDate(c.last_bedding, c.last_bedding_by)}
           </td>
           <td class={c.status === "empty" ? "grey" : taskColor(c.last_water, c.cycle_days)}>
-            {fmtDate(c.last_water)}
+            {@render cleanDate(c.last_water, c.last_water_by)}
           </td>
           <td class={c.status === "empty" ? "grey" : taskColor(c.last_food, c.cycle_days)}>
-            {fmtDate(c.last_food)}
+            {@render cleanDate(c.last_food, c.last_food_by)}
           </td>
           {#if mode === "admin"}
             <td>{c.cycle_days} days</td>
@@ -472,6 +484,37 @@
     border: 1px solid var(--border);
     box-shadow: none;
   }
+  button.date {
+    position: relative;
+    min-height: 0;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    border-radius: 0;
+    box-shadow: none;
+    transform: none;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+  }
+  .tip {
+    display: none;
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: 0;
+    padding: 4px 8px;
+    border-radius: 4px;
+    background: var(--text);
+    color: var(--bg);
+    font-size: 0.8rem;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 2;
+  }
+  button.date:hover .tip,
+  button.date:focus .tip {
+    display: block;
+  }
 
   .overlay {
     position: fixed;
@@ -547,7 +590,7 @@
     tbody tr:nth-child(even) td:nth-child(2) {
       background: var(--row-alt);
     }
-    button,
+    button:not(.date),
     select,
     input {
       min-height: 44px;

@@ -36,6 +36,9 @@ struct Cage {
     last_bedding: Option<String>,
     last_water: Option<String>,
     last_food: Option<String>,
+    last_bedding_by: Option<String>,
+    last_water_by: Option<String>,
+    last_food_by: Option<String>,
 }
 
 #[derive(Deserialize, sqlx::Type)]
@@ -179,13 +182,18 @@ fn require_volunteer(state: &AppState, headers: &HeaderMap) -> Result<(), Status
 }
 
 async fn list_cages(State(state): State<Arc<AppState>>) -> Result<Json<Vec<Cage>>, StatusCode> {
+    // Cage numbers look like "10 W". The cast reads the leading number, so 2 sorts before 10.
     match sqlx::query_as::<_, Cage>(
         "SELECT c.id, c.location, c.cage_no, c.status, c.cycle_days,
                 (SELECT MAX(done_at) FROM cleans WHERE cage_id = c.id) AS last_clean,
                 (SELECT MAX(done_at) FROM cleans WHERE cage_id = c.id AND task_type = 'bedding') AS last_bedding,
                 (SELECT MAX(done_at) FROM cleans WHERE cage_id = c.id AND task_type = 'water') AS last_water,
-                (SELECT MAX(done_at) FROM cleans WHERE cage_id = c.id AND task_type = 'food') AS last_food
-         FROM cages c ORDER BY c.cage_no, c.location",
+                (SELECT MAX(done_at) FROM cleans WHERE cage_id = c.id AND task_type = 'food') AS last_food,
+                (SELECT done_by FROM cleans WHERE cage_id = c.id AND task_type = 'bedding' ORDER BY done_at DESC LIMIT 1) AS last_bedding_by,
+                (SELECT done_by FROM cleans WHERE cage_id = c.id AND task_type = 'water' ORDER BY done_at DESC LIMIT 1) AS last_water_by,
+                (SELECT done_by FROM cleans WHERE cage_id = c.id AND task_type = 'food' ORDER BY done_at DESC LIMIT 1) AS last_food_by
+         FROM cages c
+         ORDER BY CAST(c.cage_no AS INTEGER), c.cage_no, c.location",
     )
     .fetch_all(&state.pool)
     .await

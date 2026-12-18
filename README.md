@@ -21,6 +21,7 @@ This keeps the sheet's shape and adds the two things paper can't do: **color cod
 - **Three tracked tasks per cage** — bedding, water, food — each with its own last-done date and its own color
 - **Per-task color coding** — green when fresh, yellow past 70% of the cycle, red when overdue. A cage can be green on bedding and red on water
 - **Live updates** — WebSocket broadcast means every connected device refreshes when anyone logs a clean
+- **Who did it** — hover or tap a date to see the initials of whoever logged it
 - **Volunteer mode** — PIN-gated, initials remembered per device, confirm modal before logging to prevent fat-finger entries
 - **Admin mode** — password-gated; add, edit, and delete cages, plus cycle-length metadata
 - **Dark mode** — remembered per device
