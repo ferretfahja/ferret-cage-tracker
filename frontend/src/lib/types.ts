@@ -15,4 +15,6 @@ export interface Cage {
   last_food_by: string | null;
 }
 
+export type TaskType = 'bedding' | 'water' | 'food';
+
 export type RowColor = 'green' | 'yellow' | 'red' | 'grey';

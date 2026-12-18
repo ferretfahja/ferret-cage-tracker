@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, ApiError, setCredential } from "$lib/api";
   import { cages } from "$lib/store";
-  import type { Cage, RowColor } from "$lib/types";
+  import type { Cage, RowColor, TaskType } from "$lib/types";
 
   let mode = $state<"view" | "admin" | "volunteer">("view");
   let loginTarget = $state<"admin" | "volunteer" | null>(null);
@@ -13,13 +13,31 @@
   let pinError = $state("");
   let newLoc = $state("");
   let newCage = $state("");
-  let taskType = $state("bedding");
+  let taskTypes = $state<TaskType[]>([]);
+  let selectedIds = $state<number[]>([]);
+  let dueOnly = $state(false);
   let doneBy = $state(localStorage.getItem("volunteerInitials") ?? "");
   let cleanError = $state("");
   let cageError = $state("");
   let dark = $state(localStorage.getItem("theme") === "dark");
   let editingId = $state<number | null>(null);
-  let confirmCage = $state<Cage | null>(null);
+  let cleanTargets = $state<Cage[]>([]);
+
+  const TASKS: { type: TaskType; label: string }[] = [
+    { type: "bedding", label: "Bedding" },
+    { type: "water", label: "Water" },
+    { type: "food", label: "Food" },
+  ];
+
+  let dueCages = $derived($cages.filter(needsCleaning));
+  // The due list is grouped by room, so volunteers can work through one at a time.
+  let visibleCages = $derived(
+    dueOnly
+      ? dueCages.toSorted((a, b) => a.location.localeCompare(b.location))
+      : $cages,
+  );
+  // Live updates can remove a ticked cage from view, so only count visible ones.
+  let selectedCages = $derived(visibleCages.filter((c) => selectedIds.includes(c.id)));
 
   function editCage(c: Cage) {
     editingId = c.id;
@@ -56,6 +74,7 @@
     mode = "view";
     setCredential(null);
     cageError = "";
+    selectedIds = [];
     resetCageForm();
   }
 
@@ -74,6 +93,13 @@
     if (days > cycleDays) return "red";
     if (days > cycleDays * 0.7) return "yellow";
     return "green";
+  }
+
+  function needsCleaning(c: Cage): boolean {
+    if (c.status === "empty") return false;
+    return [c.last_bedding, c.last_water, c.last_food].some(
+      (done) => taskColor(done, c.cycle_days) !== "green",
+    );
   }
 
   function fmtDate(d: string | null): string {
@@ -130,30 +156,34 @@
     if (removed && editingId === c.id) resetCageForm();
   }
 
-  function requestClean(c: Cage) {
+  function requestClean(targets: Cage[]) {
     if (mode !== "volunteer") return;
     cleanError = "";
-    confirmCage = c;
+    cleanTargets = targets;
   }
 
   async function confirmClean() {
-    if (!confirmCage) return;
     const initials = doneBy.trim().toUpperCase();
+    if (!taskTypes.length) {
+      cleanError = "Pick at least one task";
+      return;
+    }
     if (!initials) {
       cleanError = "Enter your initials";
       return;
     }
-    const c = confirmCage;
     cleanError = "";
     localStorage.setItem("volunteerInitials", initials);
     doneBy = initials;
     try {
-      await api.logClean(c.id, taskType, initials);
+      await api.logCleans(cleanTargets.map((c) => c.id), taskTypes, initials);
     } catch (err) {
       cleanError = errorText(err);
       return;
     }
-    confirmCage = null;
+    cleanTargets = [];
+    selectedIds = [];
+    taskTypes = [];
     await refresh();
   }
 
@@ -163,7 +193,7 @@
   }
 
   function closeDialogs() {
-    confirmCage = null;
+    cleanTargets = [];
     loginTarget = null;
   }
 
@@ -250,17 +280,37 @@
     {#if cageError}<p class="err">{cageError}</p>{/if}
   {/if}
 
+  <label class="due-toggle">
+    <input type="checkbox" bind:checked={dueOnly} />
+    Only show cages that need cleaning ({dueCages.length})
+  </label>
+
+  {#if dueOnly && !dueCages.length}
+    <p>All caught up. Nothing needs cleaning.</p>
+  {/if}
+
   <table>
     <thead>
       <tr>
-        <th>Location</th><th>Cage</th><th>Bedding</th><th>Water</th><th>Food</th>
+        {#if mode === "volunteer"}<th><span class="sr-only">Select</span></th>{/if}
+        <th>Location</th><th class="cage-no">Cage</th><th>Bedding</th><th>Water</th><th>Food</th>
         {#if mode === "admin"}<th>Cycle</th>{/if}
         <th></th>
       </tr>
     </thead>
     <tbody>
-      {#each $cages as c}
+      {#each visibleCages as c (c.id)}
         <tr class:grey={c.status === "empty"}>
+          {#if mode === "volunteer"}
+            <td class="pick">
+              <input
+                type="checkbox"
+                value={c.id}
+                bind:group={selectedIds}
+                aria-label={`Select ${c.location}, cage ${c.cage_no}`}
+              />
+            </td>
+          {/if}
           <td class="loc">{c.location}</td>
           <td class="cage-no">{c.cage_no}</td>
           <td class={c.status === "empty" ? "grey" : taskColor(c.last_bedding, c.cycle_days)}>
@@ -277,7 +327,7 @@
           {/if}
           <td>
             {#if mode === "volunteer"}
-              <button onclick={() => requestClean(c)}>✓ Clean</button>
+              <button onclick={() => requestClean([c])}>✓ Clean</button>
             {/if}
             {#if mode === "admin"}
               <button onclick={() => editCage(c)}>✏️</button>
@@ -289,7 +339,16 @@
     </tbody>
   </table>
 
-  {#if confirmCage}
+  {#if mode === "volunteer" && selectedCages.length}
+    <div class="log-bar">
+      <button onclick={() => requestClean(selectedCages)}>
+        ✓ Log {selectedCages.length} {selectedCages.length === 1 ? "cage" : "cages"}
+      </button>
+      <button class="ghost" onclick={() => (selectedIds = [])}>Clear</button>
+    </div>
+  {/if}
+
+  {#if cleanTargets.length}
     <div
       class="overlay"
       role="presentation"
@@ -303,16 +362,23 @@
         tabindex="-1"
       >
         <h3 id="clean-title">Log a clean</h3>
-        <p class="confirm-text">{confirmCage.location} · Cage {confirmCage.cage_no}</p>
+        <p class="confirm-text">
+          {#if cleanTargets.length === 1}
+            {cleanTargets[0].location} · Cage {cleanTargets[0].cage_no}
+          {:else}
+            {cleanTargets.length} cages: {cleanTargets.map((c) => c.cage_no).join(", ")}
+          {/if}
+        </p>
 
-        <label class="field">
-          Task
-          <select bind:value={taskType}>
-            <option value="bedding">Bedding</option>
-            <option value="water">Water</option>
-            <option value="food">Food</option>
-          </select>
-        </label>
+        <fieldset>
+          <legend>What did you do?</legend>
+          {#each TASKS as task}
+            <label>
+              <input type="checkbox" value={task.type} bind:group={taskTypes} />
+              {task.label}
+            </label>
+          {/each}
+        </fieldset>
 
         <label class="field">
           Initials
@@ -322,7 +388,7 @@
         {#if cleanError}<p class="err">{cleanError}</p>{/if}
 
         <button onclick={confirmClean}>✓ Confirm</button>
-        <button class="ghost" onclick={() => (confirmCage = null)}>Cancel</button>
+        <button class="ghost" onclick={closeDialogs}>Cancel</button>
       </div>
     </div>
   {/if}
@@ -444,7 +510,6 @@
     background: var(--grey) !important;
   }
   input,
-  select,
   button {
     background: var(--bg);
     color: var(--text);
@@ -545,6 +610,47 @@
     font-size: 1.1rem;
     font-weight: 600;
   }
+  fieldset {
+    margin: 0;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+  }
+  fieldset label,
+  .due-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 44px;
+    cursor: pointer;
+  }
+  input[type="checkbox"] {
+    width: 22px;
+    height: 22px;
+    min-height: 0;
+    margin: 0;
+    flex: none;
+  }
+  .pick {
+    text-align: center;
+  }
+  .log-bar {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    gap: 0.5rem;
+    padding: 0.75rem 0;
+    background: var(--bg);
+    border-top: 1px solid var(--border);
+    z-index: 3;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
   .field {
     display: flex;
     flex-direction: column;
@@ -552,7 +658,6 @@
     font-size: 0.85rem;
     text-align: left;
   }
-  .field select,
   .field input {
     min-height: 44px;
     font-size: 16px;
@@ -580,19 +685,17 @@
       padding: 6px;
     }
     /* cage # pinned, location scrolls */
-    th:nth-child(2),
-    td:nth-child(2) {
+    .cage-no {
       position: sticky;
       left: 0;
       background: var(--bg);
       z-index: 1;
     }
-    tbody tr:nth-child(even) td:nth-child(2) {
+    tbody tr:nth-child(even) .cage-no {
       background: var(--row-alt);
     }
     button:not(.date),
-    select,
-    input {
+    input:not([type="checkbox"]) {
       min-height: 44px;
       font-size: 16px;
     }

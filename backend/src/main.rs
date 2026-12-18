@@ -41,7 +41,7 @@ struct Cage {
     last_food_by: Option<String>,
 }
 
-#[derive(Deserialize, sqlx::Type)]
+#[derive(Clone, Copy, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(rename_all = "lowercase")]
 enum TaskType {
@@ -70,7 +70,8 @@ struct CageReq {
 
 #[derive(Deserialize)]
 struct CleanReq {
-    task_type: TaskType,
+    cage_ids: Vec<i64>,
+    task_types: Vec<TaskType>,
     done_by: String,
 }
 
@@ -134,7 +135,7 @@ async fn main() {
     let app = Router::new()
         .route("/api/cages", get(list_cages).post(create_cage))
         .route("/api/cages/:id", axum::routing::put(update_cage).delete(delete_cage))
-        .route("/api/cages/:id/clean", post(log_clean))
+        .route("/api/cleans", post(log_cleans))
         .route("/api/admin/login", post(admin_login))
         .route("/api/pin/check", post(pin_check))
         .route("/ws", get(ws_handler))
@@ -290,32 +291,49 @@ async fn delete_cage_and_history(pool: &SqlitePool, id: i64) -> Result<bool, sql
     Ok(result.rows_affected() > 0)
 }
 
-async fn log_clean(
+async fn log_cleans(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    axum::extract::Path(cage_id): axum::extract::Path<i64>,
     Json(req): Json<CleanReq>,
 ) -> Result<StatusCode, StatusCode> {
     require_volunteer(&state, &headers)?;
     let done_by = req.done_by.trim();
-    if done_by.is_empty() {
+    if done_by.is_empty() || req.cage_ids.is_empty() || req.task_types.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let now = Utc::now().to_rfc3339();
-    match sqlx::query("INSERT INTO cleans (cage_id, task_type, done_at, done_by) VALUES (?, ?, ?, ?)")
-        .bind(cage_id)
-        .bind(&req.task_type)
-        .bind(&now)
-        .bind(done_by)
-        .execute(&state.pool)
-        .await
-    {
-        Ok(_) => {
-            broadcast(&state, &format!("cleaned:{cage_id}:{now}"));
+    match insert_cleans(&state.pool, &req.cage_ids, &req.task_types, done_by).await {
+        Ok(()) => {
+            broadcast(&state, "cages_changed");
             Ok(StatusCode::OK)
         }
-        Err(_) => Err(StatusCode::BAD_REQUEST),
+        Err(err) => {
+            tracing::warn!("log cleans: {err}");
+            Err(StatusCode::BAD_REQUEST)
+        }
     }
+}
+
+/// Logs every task for every cage, or nothing if any insert fails.
+async fn insert_cleans(
+    pool: &SqlitePool,
+    cage_ids: &[i64],
+    task_types: &[TaskType],
+    done_by: &str,
+) -> Result<(), sqlx::Error> {
+    let now = Utc::now().to_rfc3339();
+    let mut tx = pool.begin().await?;
+    for cage_id in cage_ids {
+        for task_type in task_types {
+            sqlx::query("INSERT INTO cleans (cage_id, task_type, done_at, done_by) VALUES (?, ?, ?, ?)")
+                .bind(cage_id)
+                .bind(task_type)
+                .bind(&now)
+                .bind(done_by)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await
 }
 
 async fn admin_login(

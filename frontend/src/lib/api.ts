@@ -1,4 +1,4 @@
-import type { Cage } from "$lib/types";
+import type { Cage, TaskType } from "$lib/types";
 
 const BASE = "/api";
 
@@ -50,10 +50,10 @@ export const api = {
 
   deleteCage: (id: number) => request(`/cages/${id}`, { method: "DELETE" }),
 
-  logClean: (id: number, taskType: string, doneBy: string) =>
-    request(`/cages/${id}/clean`, {
+  logCleans: (cageIds: number[], taskTypes: TaskType[], doneBy: string) =>
+    request("/cleans", {
       method: "POST",
-      body: JSON.stringify({ task_type: taskType, done_by: doneBy }),
+      body: JSON.stringify({ cage_ids: cageIds, task_types: taskTypes, done_by: doneBy }),
     }),
 
   adminLogin: (password: string) =>

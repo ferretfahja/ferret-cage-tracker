@@ -19,6 +19,8 @@ This keeps the sheet's shape and adds the two things paper can't do: **color cod
 ## Features
 
 - **Three tracked tasks per cage** — bedding, water, food — each with its own last-done date and its own color
+- **Log in bulk** — tick several cages and several tasks, then save them all at once
+- **Needs-cleaning view** — hide everything that is fresh, with the rest grouped by room
 - **Per-task color coding** — green when fresh, yellow past 70% of the cycle, red when overdue. A cage can be green on bedding and red on water
 - **Live updates** — WebSocket broadcast means every connected device refreshes when anyone logs a clean
 - **Who did it** — hover or tap a date to see the initials of whoever logged it
@@ -79,7 +81,7 @@ Per-task last-done dates come from correlated subqueries over `cleans` filtered 
 | POST | `/api/cages` | admin | Create a cage |
 | PUT | `/api/cages/:id` | admin | Update a cage |
 | DELETE | `/api/cages/:id` | admin | Delete a cage and its cleaning history |
-| POST | `/api/cages/:id/clean` | volunteer or admin | Log a clean (`task_type`, `done_by`) |
+| POST | `/api/cleans` | volunteer or admin | Log cleans (`cage_ids`, `task_types`, `done_by`) |
 | POST | `/api/admin/login` | — | Verify admin password |
 | POST | `/api/pin/check` | — | Verify volunteer PIN |
 | GET | `/ws` | — | WebSocket for live refresh |
