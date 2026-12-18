@@ -1,6 +1,6 @@
 use axum::{
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, State},
-    http::StatusCode,
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
@@ -16,7 +16,6 @@ use tower_http::trace::TraceLayer;
 use futures_util::{SinkExt, StreamExt};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
-use axum::http::{HeaderValue, Method};
 
 #[derive(Clone)]
 struct AppState {
@@ -39,13 +38,13 @@ struct Cage {
     last_food: Option<String>,
 }
 
-#[derive(Serialize, sqlx::FromRow)]
-struct Clean {
-    id: i64,
-    cage_id: i64,
-    task_type: String,
-    done_at: String,
-    done_by: String,
+#[derive(Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+enum TaskType {
+    Bedding,
+    Water,
+    Food,
 }
 
 #[derive(Deserialize)]
@@ -68,7 +67,7 @@ struct CageReq {
 
 #[derive(Deserialize)]
 struct CleanReq {
-    task_type: String,
+    task_type: TaskType,
     done_by: String,
 }
 
@@ -120,16 +119,14 @@ async fn main() {
     let state = AppState {
         pool,
         tx,
-        admin_password: std::env::var("ADMIN_PASSWORD").unwrap_or_else(|_| "admin".into()),
-        volunteer_pin: std::env::var("VOLUNTEER_PIN").unwrap_or_else(|_| "1234".into()),
+        admin_password: required_env("ADMIN_PASSWORD"),
+        volunteer_pin: required_env("VOLUNTEER_PIN"),
     };
 
-    
-
     let cors = CorsLayer::new()
-    .allow_origin(HeaderValue::from_static("https://cage-tracker.spaceferret.dev"))
-    .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-    .allow_headers([axum::http::header::CONTENT_TYPE]);
+        .allow_origin(HeaderValue::from_static("https://cage-tracker.spaceferret.dev"))
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
 
     let app = Router::new()
         .route("/api/cages", get(list_cages).post(create_cage))
@@ -144,8 +141,41 @@ async fn main() {
         .fallback_service(ServeDir::new("static"));
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
-    println!("listening on {}", listener.local_addr().unwrap());
+    tracing::info!("listening on {}", listener.local_addr().unwrap());
     axum::serve(listener, app).await.unwrap();
+}
+
+/// Credentials travel in an HTTP header, so they must be plain ASCII.
+fn required_env(name: &str) -> String {
+    let value = std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set"));
+    assert!(
+        !value.is_empty() && value.chars().all(|c| c.is_ascii_graphic()),
+        "{name} must be non-empty ASCII without spaces"
+    );
+    value
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+}
+
+fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
+    match bearer(headers) {
+        Some(token) if token == state.admin_password => Ok(()),
+        _ => Err(StatusCode::UNAUTHORIZED),
+    }
+}
+
+/// Admins may do anything a volunteer can.
+fn require_volunteer(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
+    match bearer(headers) {
+        Some(token) if token == state.volunteer_pin => Ok(()),
+        _ => require_admin(state, headers),
+    }
 }
 
 async fn list_cages(State(state): State<Arc<AppState>>) -> Result<Json<Vec<Cage>>, StatusCode> {
@@ -167,8 +197,10 @@ async fn list_cages(State(state): State<Arc<AppState>>) -> Result<Json<Vec<Cage>
 
 async fn create_cage(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<CageReq>,
 ) -> Result<StatusCode, StatusCode> {
+    require_admin(&state, &headers)?;
     match sqlx::query(
         "INSERT INTO cages (location, cage_no, status, cycle_days) VALUES (?, ?, ?, ?)",
     )
@@ -189,14 +221,20 @@ async fn create_cage(
 
 async fn update_cage(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<i64>,
     Json(req): Json<CageReq>,
 ) -> Result<StatusCode, StatusCode> {
-    match sqlx::query("UPDATE cages SET location = ?, cage_no = ?, status = ?, cycle_days = ? WHERE id = ?")
+    require_admin(&state, &headers)?;
+    // Omitted fields keep their stored value.
+    match sqlx::query(
+        "UPDATE cages SET location = ?, cage_no = ?, status = COALESCE(?, status),
+                cycle_days = COALESCE(?, cycle_days) WHERE id = ?",
+    )
         .bind(&req.location)
         .bind(&req.cage_no)
-        .bind(req.status.unwrap_or("active".into()))
-        .bind(req.cycle_days.unwrap_or(14))
+        .bind(req.status)
+        .bind(req.cycle_days)
         .bind(id)
         .execute(&state.pool)
         .await
@@ -212,33 +250,55 @@ async fn update_cage(
 
 async fn delete_cage(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Result<StatusCode, StatusCode> {
-    match sqlx::query("DELETE FROM cages WHERE id = ?")
-        .bind(id)
-        .execute(&state.pool)
-        .await
-    {
-        Ok(result) if result.rows_affected() > 0 => {
+    require_admin(&state, &headers)?;
+    match delete_cage_and_history(&state.pool, id).await {
+        Ok(true) => {
             broadcast(&state, "cages_changed");
             Ok(StatusCode::OK)
         }
-        Ok(_) => Err(StatusCode::NOT_FOUND),
-        Err(_) => Err(StatusCode::BAD_REQUEST),
+        Ok(false) => Err(StatusCode::NOT_FOUND),
+        Err(err) => {
+            tracing::error!("delete cage {id}: {err}");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
     }
+}
+
+/// `cleans` references `cages`, so the history has to go first.
+async fn delete_cage_and_history(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM cleans WHERE cage_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let result = sqlx::query("DELETE FROM cages WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(result.rows_affected() > 0)
 }
 
 async fn log_clean(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     axum::extract::Path(cage_id): axum::extract::Path<i64>,
     Json(req): Json<CleanReq>,
 ) -> Result<StatusCode, StatusCode> {
+    require_volunteer(&state, &headers)?;
+    let done_by = req.done_by.trim();
+    if done_by.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let now = Utc::now().to_rfc3339();
     match sqlx::query("INSERT INTO cleans (cage_id, task_type, done_at, done_by) VALUES (?, ?, ?, ?)")
         .bind(cage_id)
         .bind(&req.task_type)
         .bind(&now)
-        .bind(&req.done_by)
+        .bind(done_by)
         .execute(&state.pool)
         .await
     {
@@ -283,8 +343,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.tx.subscribe();
     let (mut sender, mut receiver) = socket.split();
     tokio::spawn(async move {
-        while let Ok(msg) = rx.recv().await {
-            if sender.send(Message::Text(msg.into())).await.is_err() {
+        loop {
+            let msg = match rx.recv().await {
+                Ok(msg) => msg,
+                // Missed some messages: any message makes the client refetch.
+                Err(broadcast::error::RecvError::Lagged(_)) => "cages_changed".to_string(),
+                Err(broadcast::error::RecvError::Closed) => break,
+            };
+            if sender.send(Message::Text(msg)).await.is_err() {
                 break;
             }
         }

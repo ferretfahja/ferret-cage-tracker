@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api } from "$lib/api";
-  import { cages, volunteerPin } from "$lib/store";
+  import { api, ApiError, setCredential } from "$lib/api";
+  import { cages } from "$lib/store";
   import type { Cage, RowColor } from "$lib/types";
 
   let mode = $state<"view" | "admin" | "volunteer">("view");
@@ -16,6 +16,7 @@
   let taskType = $state("bedding");
   let doneBy = $state(localStorage.getItem("volunteerInitials") ?? "");
   let cleanError = $state("");
+  let cageError = $state("");
   let dark = $state(localStorage.getItem("theme") === "dark");
   let editingId = $state<number | null>(null);
   let confirmCage = $state<Cage | null>(null);
@@ -26,16 +27,48 @@
     newCage = c.cage_no;
   }
 
-  async function saveCage() {
-    if (editingId === null || !newLoc || !newCage) return;
-    await api.updateCage(editingId, { location: newLoc, cage_no: newCage });
+  function resetCageForm() {
     editingId = null;
     newLoc = "";
     newCage = "";
-    await refresh();
   }
 
-  function taskColor(doneAt: string | undefined, cycleDays: number): RowColor {
+  function errorText(err: unknown): string {
+    if (err instanceof ApiError && err.status === 401) {
+      return "Not authorized. Exit and log in again.";
+    }
+    return "Couldn't save. Check your connection and try again.";
+  }
+
+  async function cageAction(action: () => Promise<unknown>): Promise<boolean> {
+    cageError = "";
+    try {
+      await action();
+      await refresh();
+      return true;
+    } catch (err) {
+      cageError = errorText(err);
+      return false;
+    }
+  }
+
+  function exitMode() {
+    mode = "view";
+    setCredential(null);
+    cageError = "";
+    resetCageForm();
+  }
+
+  async function saveCage() {
+    if (editingId === null || !newLoc || !newCage) return;
+    const id = editingId;
+    const saved = await cageAction(() =>
+      api.updateCage(id, { location: newLoc, cage_no: newCage }),
+    );
+    if (saved) resetCageForm();
+  }
+
+  function taskColor(doneAt: string | null, cycleDays: number): RowColor {
     if (!doneAt) return "red";
     const days = (Date.now() - new Date(doneAt).getTime()) / 86400000;
     if (days > cycleDays) return "red";
@@ -43,18 +76,19 @@
     return "green";
   }
 
-  function fmtDate(d: string | undefined): string {
+  function fmtDate(d: string | null): string {
     return d ? new Date(d).toLocaleDateString() : "—";
   }
 
   async function refresh() {
-    const list = await api.listCages();
-    cages.set(list);
+    cages.set((await api.listCages()) ?? []);
   }
 
   async function tryAdmin() {
     try {
       await api.adminLogin(passwordInput);
+      setCredential(passwordInput);
+      passwordInput = "";
       mode = "admin";
       loginTarget = null;
       adminError = "";
@@ -67,7 +101,8 @@
     try {
       await api.pinCheck(pinInput);
       mode = "volunteer";
-      volunteerPin.set(pinInput);
+      setCredential(pinInput);
+      pinInput = "";
       const initials = initialsInput.trim().toUpperCase();
       if (initials) {
         localStorage.setItem("volunteerInitials", initials);
@@ -82,15 +117,17 @@
 
   async function addCage() {
     if (!newLoc || !newCage) return;
-    await api.createCage({ location: newLoc, cage_no: newCage });
-    newLoc = "";
-    newCage = "";
-    await refresh();
+    const added = await cageAction(() =>
+      api.createCage({ location: newLoc, cage_no: newCage }),
+    );
+    if (added) resetCageForm();
   }
 
-  async function removeCage(id: number) {
-    await api.deleteCage(id);
-    await refresh();
+  async function removeCage(c: Cage) {
+    const name = `${c.location} · Cage ${c.cage_no}`;
+    if (!confirm(`Delete ${name} and its cleaning history? This can't be undone.`)) return;
+    const removed = await cageAction(() => api.deleteCage(c.id));
+    if (removed && editingId === c.id) resetCageForm();
   }
 
   function requestClean(c: Cage) {
@@ -107,11 +144,16 @@
       return;
     }
     const c = confirmCage;
-    confirmCage = null;
     cleanError = "";
     localStorage.setItem("volunteerInitials", initials);
     doneBy = initials;
-    await api.logClean(c.id, taskType, initials);
+    try {
+      await api.logClean(c.id, taskType, initials);
+    } catch (err) {
+      cleanError = errorText(err);
+      return;
+    }
+    confirmCage = null;
     await refresh();
   }
 
@@ -120,8 +162,9 @@
     localStorage.setItem("theme", dark ? "dark" : "light");
   }
 
-  function onOverlayKey(e: KeyboardEvent, close: () => void) {
-    if (e.key === "Escape") close();
+  function closeDialogs() {
+    confirmCage = null;
+    loginTarget = null;
   }
 
   onMount(() => {
@@ -135,6 +178,8 @@
       ws = new WebSocket(
         `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`,
       );
+      // Catch up on anything logged while disconnected.
+      ws.onopen = () => refresh();
       ws.onmessage = () => refresh();
       ws.onclose = () => {
         if (!closed) timer = setTimeout(connect, 2000);
@@ -154,6 +199,8 @@
   });
 </script>
 
+<svelte:window onkeydown={(e) => e.key === "Escape" && closeDialogs()} />
+
 <div class="app">
   <h1>🐾 Ferret Cage Cleaning Tracker</h1>
 
@@ -167,10 +214,10 @@
       <button onclick={() => (loginTarget = "volunteer")}>Volunteer</button>
     {:else if mode === "admin"}
       <span class="badge admin">Admin mode</span>
-      <button onclick={() => (mode = "view")}>Exit admin</button>
+      <button onclick={exitMode}>Exit admin</button>
     {:else}
       <span class="badge vol">Volunteer mode</span>
-      <button onclick={() => (mode = "view")}>Exit</button>
+      <button onclick={exitMode}>Exit</button>
     {/if}
   </div>
 
@@ -182,16 +229,13 @@
         <button onclick={saveCage}>Save cage</button>
         <button
           class="ghost"
-          onclick={() => {
-            editingId = null;
-            newLoc = "";
-            newCage = "";
-          }}>Cancel</button
+          onclick={resetCageForm}>Cancel</button
         >
       {:else}
         <button onclick={addCage}>Add cage</button>
       {/if}
     </div>
+    {#if cageError}<p class="err">{cageError}</p>{/if}
   {/if}
 
   <table>
@@ -225,7 +269,7 @@
             {/if}
             {#if mode === "admin"}
               <button onclick={() => editCage(c)}>✏️</button>
-              <button onclick={() => removeCage(c.id)}>✕</button>
+              <button onclick={() => removeCage(c)}>✕</button>
             {/if}
           </td>
         </tr>
@@ -237,8 +281,7 @@
     <div
       class="overlay"
       role="presentation"
-      onclick={() => (confirmCage = null)}
-      onkeydown={(e) => onOverlayKey(e, () => (confirmCage = null))}
+      onclick={(e) => e.target === e.currentTarget && closeDialogs()}
     >
       <div
         class="modal"
@@ -246,8 +289,6 @@
         aria-modal="true"
         aria-labelledby="clean-title"
         tabindex="-1"
-        onclick={(e) => e.stopPropagation()}
-        onkeydown={(e) => e.stopPropagation()}
       >
         <h3 id="clean-title">Log a clean</h3>
         <p class="confirm-text">{confirmCage.location} · Cage {confirmCage.cage_no}</p>
@@ -278,8 +319,7 @@
     <div
       class="overlay"
       role="presentation"
-      onclick={() => (loginTarget = null)}
-      onkeydown={(e) => onOverlayKey(e, () => (loginTarget = null))}
+      onclick={(e) => e.target === e.currentTarget && closeDialogs()}
     >
       <div
         class="modal"
@@ -287,8 +327,6 @@
         aria-modal="true"
         aria-labelledby="login-title"
         tabindex="-1"
-        onclick={(e) => e.stopPropagation()}
-        onkeydown={(e) => e.stopPropagation()}
       >
         <h3 id="login-title">
           {loginTarget === "admin" ? "Admin password" : "Volunteer PIN"}

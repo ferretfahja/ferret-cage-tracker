@@ -6,15 +6,10 @@ export interface Cage {
   cage_no: string;
   status: CageStatus;
   cycle_days: number;
+  last_clean: string | null;
+  last_bedding: string | null;
+  last_water: string | null;
+  last_food: string | null;
 }
 
 export type RowColor = 'green' | 'yellow' | 'red' | 'grey';
-
-export interface Clean {
-  id: number;
-  cage_id: number;
-  task_type: string;
-  done_at: string;
-  done_by: string;
-}
-

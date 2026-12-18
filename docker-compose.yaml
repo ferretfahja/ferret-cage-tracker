@@ -3,8 +3,8 @@ services:
     image: ferret-cage-tracker:latest
     restart: unless-stopped
     environment:
-      ADMIN_PASSWORD: "change-me"
-      VOLUNTEER_PIN: "change-me"
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set it in .env}
+      VOLUNTEER_PIN: ${VOLUNTEER_PIN:?set it in .env}
       DATABASE_PATH: /app/data/ferret.db
     volumes:
       - ferret-data:/app/data

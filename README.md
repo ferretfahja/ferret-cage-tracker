@@ -24,7 +24,7 @@ This keeps the sheet's shape and adds the two things paper can't do: **color cod
 - **Volunteer mode** — PIN-gated, initials remembered per device, confirm modal before logging to prevent fat-finger entries
 - **Admin mode** — password-gated; add, edit, and delete cages, plus cycle-length metadata
 - **Dark mode** — remembered per device
-- **Mobile-first** — sticky location column, horizontally scrollable table, 44px touch targets
+- **Mobile-first** — sticky cage number column, horizontally scrollable table, 44px touch targets
 
 ---
 
@@ -75,15 +75,15 @@ Per-task last-done dates come from correlated subqueries over `cleans` filtered 
 | Method | Path | Auth | Purpose |
 | :--- | :--- | :--- | :--- |
 | GET | `/api/cages` | — | List cages with per-task last-clean dates |
-| POST | `/api/cages` | — | Create a cage |
-| PUT | `/api/cages/:id` | — | Update a cage |
-| DELETE | `/api/cages/:id` | — | Delete a cage |
-| POST | `/api/cages/:id/clean` | — | Log a clean (`task_type`, `done_by`) |
+| POST | `/api/cages` | admin | Create a cage |
+| PUT | `/api/cages/:id` | admin | Update a cage |
+| DELETE | `/api/cages/:id` | admin | Delete a cage and its cleaning history |
+| POST | `/api/cages/:id/clean` | volunteer or admin | Log a clean (`task_type`, `done_by`) |
 | POST | `/api/admin/login` | — | Verify admin password |
 | POST | `/api/pin/check` | — | Verify volunteer PIN |
 | GET | `/ws` | — | WebSocket for live refresh |
 
-> **Note:** auth is enforced in the UI, not on the API. The endpoints are open to direct calls. Fine for a trusted rescue network; worth adding a middleware if this ever faces the open internet with untrusted users.
+Write endpoints expect `Authorization: Bearer <admin password or volunteer PIN>` and return `401` without it. Reads are public. There is no rate limiting, so use a long PIN.
 
 ---
 
@@ -97,8 +97,8 @@ services:
     image: ferret-cage-tracker:latest
     restart: unless-stopped
     environment:
-      ADMIN_PASSWORD: "change-me"
-      VOLUNTEER_PIN: "0000"
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set it in .env}
+      VOLUNTEER_PIN: ${VOLUNTEER_PIN:?set it in .env}
       DATABASE_PATH: /app/data/ferret.db
     volumes:
       - ferret-data:/app/data
@@ -138,16 +138,21 @@ cage-tracker.example.com {
 ```
 
 ```bash
+cp .env.example .env   # then set both credentials
 docker compose up -d
 ```
+
+The server refuses to start if either credential is missing.
 
 ### Local development
 
 ```bash
-# backend
+cp .env.example .env   # first time only
+
+# backend, on :3000
 cd backend && cargo run
 
-# frontend
+# frontend, in a second terminal (needs Node 22; proxies /api and /ws to :3000)
 cd frontend && pnpm install && pnpm dev
 ```
 
@@ -160,9 +165,9 @@ The image is built on a dev machine and shipped as a tarball:
 ```bash
 docker build --no-cache -t ferret-cage-tracker .
 docker save ferret-cage-tracker | gzip > ferret-cage-tracker.tar.gz
-scp ferret-cage-tracker.tar.gz docker-compose.yml Caddyfile user@host:~
+scp ferret-cage-tracker.tar.gz docker-compose.yaml Caddyfile user@host:~
 
-# on the server
+# on the server (needs a .env next to docker-compose.yaml)
 docker load < ferret-cage-tracker.tar.gz
 docker compose up -d
 ```
@@ -170,13 +175,15 @@ docker compose up -d
 **Always verify before shipping.** A stale image riding the same tag is the easiest way to deploy nothing and think you deployed something:
 
 ```bash
-docker run -d --rm --name test -p 18080:3000 -e DATABASE_PATH=/tmp/test.db ferret-cage-tracker
-curl -s -o /dev/null -w "%{http_code}\n" -X POST http://localhost:18080/api/cages/1/clean \
-  -H 'Content-Type: application/json' -d '{"task_type":"bedding","done_by":"test"}'
+docker run -d --rm --name test -p 18080:3000 -e DATABASE_PATH=/tmp/test.db \
+  -e ADMIN_PASSWORD=test -e VOLUNTEER_PIN=test ferret-cage-tracker
+curl -s -o /dev/null -w "%{http_code}\n" -X POST http://localhost:18080/api/cages \
+  -H 'Authorization: Bearer test' -H 'Content-Type: application/json' \
+  -d '{"location":"test","cage_no":"1"}'
 docker rm -f test
 ```
 
-Expect `200`. Anything else, don't ship.
+Expect `201`. Anything else, don't ship.
 
 ---
 
@@ -207,9 +214,7 @@ A few things that cost real debugging time, documented so they don't cost it twi
 ## Roadmap
 
 - [ ] Per-cage history view (the `cleans` table already holds everything)
-- [ ] Server-side auth middleware on write endpoints
 - [ ] Idempotent seed script
-- [ ] WebSocket reconnect loop on the client
 
 ---
 

@@ -9,12 +9,31 @@ export interface CageInput {
   cycle_days?: number;
 }
 
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// Admin password or volunteer PIN, held in memory only and sent with each request.
+let credential: string | null = null;
+
+export function setCredential(value: string | null) {
+  credential = value;
+}
+
 async function request<T = unknown>(path: string, init?: RequestInit): Promise<T | null> {
   const res = await fetch(BASE + path, {
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(credential ? { Authorization: `Bearer ${credential}` } : {}),
+    },
     ...init,
   });
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw new ApiError(res.status, await res.text());
   if (res.status === 204) return null;
   const text = await res.text();
   return text ? (JSON.parse(text) as T) : null;
