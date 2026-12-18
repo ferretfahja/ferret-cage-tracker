@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api } from "$lib/api";
-  import { cages, adminMode, volunteerPin } from "$lib/store";
+  import { cages, volunteerPin } from "$lib/store";
   import type { Cage, RowColor } from "$lib/types";
 
   let mode = $state<"view" | "admin" | "volunteer">("view");
@@ -19,13 +19,6 @@
   let dark = $state(localStorage.getItem("theme") === "dark");
   let editingId = $state<number | null>(null);
   let confirmCage = $state<Cage | null>(null);
-
-  const TASK_LABELS: Record<string, string> = {
-    bedding: "Bedding",
-    water: "Water",
-    food: "Food",
-  };
-  let taskLabel = $derived(TASK_LABELS[taskType] ?? "Clean");
 
   function editCage(c: Cage) {
     editingId = c.id;
@@ -102,19 +95,23 @@
 
   function requestClean(c: Cage) {
     if (mode !== "volunteer") return;
-    if (!doneBy.trim()) {
-      cleanError = "Enter your initials first";
-      return;
-    }
     cleanError = "";
     confirmCage = c;
   }
 
   async function confirmClean() {
     if (!confirmCage) return;
+    const initials = doneBy.trim().toUpperCase();
+    if (!initials) {
+      cleanError = "Enter your initials";
+      return;
+    }
     const c = confirmCage;
     confirmCage = null;
-    await api.logClean(c.id, taskType, doneBy.trim());
+    cleanError = "";
+    localStorage.setItem("volunteerInitials", initials);
+    doneBy = initials;
+    await api.logClean(c.id, taskType, initials);
     await refresh();
   }
 
@@ -123,12 +120,33 @@
     localStorage.setItem("theme", dark ? "dark" : "light");
   }
 
+  function onOverlayKey(e: KeyboardEvent, close: () => void) {
+    if (e.key === "Escape") close();
+  }
+
   onMount(() => {
     refresh();
-    const ws = new WebSocket(
-      `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`,
-    );
-    ws.onmessage = () => refresh();
+    let ws: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
+
+    function connect() {
+      if (closed) return;
+      ws = new WebSocket(
+        `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`,
+      );
+      ws.onmessage = () => refresh();
+      ws.onclose = () => {
+        if (!closed) timer = setTimeout(connect, 2000);
+      };
+    }
+    connect();
+
+    return () => {
+      closed = true;
+      if (timer) clearTimeout(timer);
+      ws?.close();
+    };
   });
 
   $effect(() => {
@@ -176,26 +194,10 @@
     </div>
   {/if}
 
-  {#if mode === "volunteer"}
-    <div class="task-picker">
-      <label
-        >Task:
-        <select bind:value={taskType}>
-          <option value="bedding">Bedding</option>
-          <option value="water">Water</option>
-          <option value="food">Food</option>
-        </select>
-      </label>
-      <input bind:value={doneBy} placeholder="Your initials" maxlength="3" />
-      {#if cleanError}<p class="err">{cleanError}</p>{/if}
-    </div>
-  {/if}
-
   <table>
     <thead>
       <tr>
-        <th>Location</th><th>Cage</th><th>Bedding</th><th>Water</th><th>Food</th
-        >
+        <th>Location</th><th>Cage</th><th>Bedding</th><th>Water</th><th>Food</th>
         {#if mode === "admin"}<th>Cycle</th>{/if}
         <th></th>
       </tr>
@@ -203,27 +205,15 @@
     <tbody>
       {#each $cages as c}
         <tr class:grey={c.status === "empty"}>
-          <td>{c.location}</td>
-          <td>{c.cage_no}</td>
-          <td
-            class={c.status === "empty"
-              ? "grey"
-              : taskColor(c.last_bedding, c.cycle_days)}
-          >
+          <td class="loc">{c.location}</td>
+          <td class="cage-no">{c.cage_no}</td>
+          <td class={c.status === "empty" ? "grey" : taskColor(c.last_bedding, c.cycle_days)}>
             {fmtDate(c.last_bedding)}
           </td>
-          <td
-            class={c.status === "empty"
-              ? "grey"
-              : taskColor(c.last_water, c.cycle_days)}
-          >
+          <td class={c.status === "empty" ? "grey" : taskColor(c.last_water, c.cycle_days)}>
             {fmtDate(c.last_water)}
           </td>
-          <td
-            class={c.status === "empty"
-              ? "grey"
-              : taskColor(c.last_food, c.cycle_days)}
-          >
+          <td class={c.status === "empty" ? "grey" : taskColor(c.last_food, c.cycle_days)}>
             {fmtDate(c.last_food)}
           </td>
           {#if mode === "admin"}
@@ -231,7 +221,7 @@
           {/if}
           <td>
             {#if mode === "volunteer"}
-              <button onclick={() => requestClean(c)}>✓ {taskLabel}</button>
+              <button onclick={() => requestClean(c)}>✓ Clean</button>
             {/if}
             {#if mode === "admin"}
               <button onclick={() => editCage(c)}>✏️</button>
@@ -244,51 +234,79 @@
   </table>
 
   {#if confirmCage}
-    <div class="overlay" onclick={() => (confirmCage = null)}>
-      <div class="modal" onclick={(e) => e.stopPropagation()}>
-        <h3>Log {taskLabel}?</h3>
-        <p class="confirm-text">
-          {confirmCage.location} · Cage {confirmCage.cage_no}
-        </p>
-        <p class="confirm-sub">Done by {doneBy.trim() || "volunteer"}</p>
+    <div
+      class="overlay"
+      role="presentation"
+      onclick={() => (confirmCage = null)}
+      onkeydown={(e) => onOverlayKey(e, () => (confirmCage = null))}
+    >
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="clean-title"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => e.stopPropagation()}
+      >
+        <h3 id="clean-title">Log a clean</h3>
+        <p class="confirm-text">{confirmCage.location} · Cage {confirmCage.cage_no}</p>
+
+        <label class="field">
+          Task
+          <select bind:value={taskType}>
+            <option value="bedding">Bedding</option>
+            <option value="water">Water</option>
+            <option value="food">Food</option>
+          </select>
+        </label>
+
+        <label class="field">
+          Initials
+          <input bind:value={doneBy} placeholder="Your initials" maxlength="3" />
+        </label>
+
+        {#if cleanError}<p class="err">{cleanError}</p>{/if}
+
         <button onclick={confirmClean}>✓ Confirm</button>
-        <button class="ghost" onclick={() => (confirmCage = null)}
-          >Cancel</button
-        >
+        <button class="ghost" onclick={() => (confirmCage = null)}>Cancel</button>
       </div>
     </div>
   {/if}
 
   {#if loginTarget}
-    <div class="overlay" onclick={() => (loginTarget = null)}>
-      <div class="modal" onclick={(e) => e.stopPropagation()}>
-        <h3>{loginTarget === "admin" ? "Admin password" : "Volunteer PIN"}</h3>
+    <div
+      class="overlay"
+      role="presentation"
+      onclick={() => (loginTarget = null)}
+      onkeydown={(e) => onOverlayKey(e, () => (loginTarget = null))}
+    >
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="login-title"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => e.stopPropagation()}
+      >
+        <h3 id="login-title">
+          {loginTarget === "admin" ? "Admin password" : "Volunteer PIN"}
+        </h3>
         {#if loginTarget === "admin"}
-          <input
-            type="password"
-            bind:value={passwordInput}
-            placeholder="password"
-          />
+          <input type="password" bind:value={passwordInput} placeholder="password" />
         {:else}
           <input type="password" bind:value={pinInput} placeholder="PIN" />
-          <input
-            bind:value={initialsInput}
-            placeholder="Your initials"
-            maxlength="3"
-          />
+          <input bind:value={initialsInput} placeholder="Your initials" maxlength="3" />
         {/if}
-        <button onclick={loginTarget === "admin" ? tryAdmin : tryPin}
-          >Enter</button
-        >
+        <button onclick={loginTarget === "admin" ? tryAdmin : tryPin}>Enter</button>
         {#if loginTarget === "admin" && adminError}
           <p class="err">{adminError}</p>
         {/if}
         {#if loginTarget === "volunteer" && pinError}
           <p class="err">{pinError}</p>
         {/if}
-        <button class="ghost" onclick={() => (loginTarget = null)}
-          >Cancel</button
-        >
+        <button class="ghost" onclick={() => (loginTarget = null)}>Cancel</button>
       </div>
     </div>
   {/if}
@@ -314,41 +332,6 @@
     --yellow: #713f12;
     --red: #7f1d1d;
     --grey: #374151;
-  }
-
-  @media (max-width: 720px) {
-    .app {
-      padding: 0.5rem;
-    }
-    h1 {
-      font-size: 1.2rem;
-    }
-    table {
-      display: block;
-      overflow-x: auto;
-      white-space: nowrap;
-    }
-    th,
-    td {
-      padding: 6px;
-    }
-    th:first-child,
-    td:first-child {
-      position: sticky;
-      left: 0;
-      background: var(--bg);
-      z-index: 1;
-    }
-    button,
-    select,
-    input {
-      min-height: 44px;
-      font-size: 16px;
-    }
-    .add-cage,
-    .task-picker {
-      flex-wrap: wrap;
-    }
   }
 
   .app {
@@ -380,8 +363,7 @@
   .vol {
     background: #16a34a;
   }
-  .add-cage,
-  .task-picker {
+  .add-cage {
     display: flex;
     gap: 0.5rem;
     margin: 1rem 0;
@@ -420,7 +402,6 @@
     border-radius: 4px;
     padding: 4px 8px;
   }
-
   button {
     background: #2563eb;
     color: #fff;
@@ -447,16 +428,11 @@
     box-shadow: none;
     cursor: not-allowed;
   }
-
-  /* secondary/destructive */
   button.ghost {
     background: transparent;
     color: var(--text);
     border: 1px solid var(--border);
     box-shadow: none;
-  }
-  button.danger {
-    background: #dc2626;
   }
 
   .overlay {
@@ -474,7 +450,7 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 1.5rem;
-    width: min(90vw, 320px);
+    width: min(90vw, 340px);
     box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
     display: flex;
     flex-direction: column;
@@ -488,15 +464,59 @@
     font-size: 1.1rem;
     font-weight: 600;
   }
-  .confirm-sub {
-    margin: 0;
-    color: var(--text);
-    opacity: 0.7;
-    font-size: 0.9rem;
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.85rem;
+    text-align: left;
+  }
+  .field select,
+  .field input {
+    min-height: 44px;
+    font-size: 16px;
   }
   .err {
     color: #dc2626;
     font-size: 0.8rem;
     margin: 0;
+  }
+
+  @media (max-width: 720px) {
+    .app {
+      padding: 0.5rem;
+    }
+    h1 {
+      font-size: 1.2rem;
+    }
+    table {
+      display: block;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    th,
+    td {
+      padding: 6px;
+    }
+    /* cage # pinned, location scrolls */
+    th:nth-child(2),
+    td:nth-child(2) {
+      position: sticky;
+      left: 0;
+      background: var(--bg);
+      z-index: 1;
+    }
+    tbody tr:nth-child(even) td:nth-child(2) {
+      background: var(--row-alt);
+    }
+    button,
+    select,
+    input {
+      min-height: 44px;
+      font-size: 16px;
+    }
+    .add-cage {
+      flex-wrap: wrap;
+    }
   }
 </style>

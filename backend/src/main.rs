@@ -16,6 +16,7 @@ use tower_http::trace::TraceLayer;
 use futures_util::{SinkExt, StreamExt};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
+use axum::http::{HeaderValue, Method};
 
 #[derive(Clone)]
 struct AppState {
@@ -123,6 +124,13 @@ async fn main() {
         volunteer_pin: std::env::var("VOLUNTEER_PIN").unwrap_or_else(|_| "1234".into()),
     };
 
+    
+
+    let cors = CorsLayer::new()
+    .allow_origin(HeaderValue::from_static("https://cage-tracker.spaceferret.dev"))
+    .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+    .allow_headers([axum::http::header::CONTENT_TYPE]);
+
     let app = Router::new()
         .route("/api/cages", get(list_cages).post(create_cage))
         .route("/api/cages/:id", axum::routing::put(update_cage).delete(delete_cage))
@@ -130,7 +138,7 @@ async fn main() {
         .route("/api/admin/login", post(admin_login))
         .route("/api/pin/check", post(pin_check))
         .route("/ws", get(ws_handler))
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(Arc::new(state))
         .fallback_service(ServeDir::new("static"));
@@ -271,7 +279,7 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
-async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
+async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.tx.subscribe();
     let (mut sender, mut receiver) = socket.split();
     tokio::spawn(async move {
