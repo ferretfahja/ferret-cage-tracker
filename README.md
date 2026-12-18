@@ -1,6 +1,6 @@
 # 🐾 Ferret Cage Cleaning Tracker
 
-A lightweight web app for ferret rescues: track bedding changes, water bowl refreshes, and food changes across every cage, with at-a-glance color coding so volunteers can see what's overdue before it becomes a problem.
+A lightweight web app for Ferret Dreams Rescue and Adoption (https://ferretdreams.org): track bedding changes, water bowl refreshes, and food changes across every cage, with at-a-glance color coding so volunteers can see what's overdue before it becomes a problem.
 
 Built to replace a paper clipboard sheet — same columns, same mental model, but shared live across every volunteer's phone.
 
