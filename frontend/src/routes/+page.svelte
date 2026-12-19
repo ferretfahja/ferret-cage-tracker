@@ -293,7 +293,7 @@
     <thead>
       <tr>
         {#if mode === "volunteer"}<th><span class="sr-only">Select</span></th>{/if}
-        <th>Location</th><th class="cage-no">Cage</th><th>Bedding</th><th>Water</th><th>Food</th>
+        <th class="cage-no">Cage</th><th>Location</th><th>Bedding</th><th>Water</th><th>Food</th>
         {#if mode === "admin"}<th>Cycle</th>{/if}
         <th></th>
       </tr>
@@ -311,8 +311,8 @@
               />
             </td>
           {/if}
-          <td class="loc">{c.location}</td>
           <td class="cage-no">{c.cage_no}</td>
+          <td class="loc">{c.location}</td>
           <td class={c.status === "empty" ? "grey" : taskColor(c.last_bedding, c.cycle_days)}>
             {@render cleanDate(c.last_bedding, c.last_bedding_by)}
           </td>
@@ -494,10 +494,12 @@
     padding: 8px;
     text-align: left;
   }
-  /* Only as wide as the longest room name. */
+  .cage-no {
+    font-weight: 700;
+  }
+  /* Fits "Rescue Room"; longer room names wrap. */
   .loc {
-    width: 1%;
-    white-space: nowrap;
+    width: calc(12ch + 17px); /* text plus padding and border */
   }
   tbody tr:nth-child(even) {
     background: var(--row-alt);
