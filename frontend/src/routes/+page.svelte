@@ -494,6 +494,11 @@
     padding: 8px;
     text-align: left;
   }
+  /* Only as wide as the longest room name. */
+  .loc {
+    width: 1%;
+    white-space: nowrap;
+  }
   tbody tr:nth-child(even) {
     background: var(--row-alt);
   }
@@ -683,6 +688,9 @@
     th,
     td {
       padding: 6px;
+    }
+    .loc {
+      white-space: normal;
     }
     /* cage # pinned, location scrolls */
     .cage-no {
